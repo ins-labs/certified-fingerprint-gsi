@@ -1,6 +1,6 @@
 # Reviews
 
-Two independent AI reviewers went over the script and the README on 2026-12-15, before and after the first commit. Later reviews, from AI reviewers that run as GitHub Apps on the pull request itself, are recorded near the end: CodeRabbit, Gitar and SonarQube Cloud. Each section names the reviewer, what it said, and what was done about it.
+Two independent AI reviewers went over the script and the README on 2026-12-15, before and after the first commit. Later reviews, from AI reviewers that run as GitHub Apps on the pull request itself, are recorded near the end: CodeRabbit, Gitar, cubic and SonarQube Cloud. Each section names the reviewer, what it said, and what was done about it.
 
 Neither reviewer ran the script on a device. Neither did I: nothing in this repository has been executed on a phone.
 
@@ -67,6 +67,19 @@ Reviewed pull request #1 at commit `1bec567`. Its verdict line reads "Code Revie
 - **Quality: "Aborted first_api_level pair still counted as OK in final log line."** Also right. The last line of the log said `verified=yes` with nothing to say the pair had been put back, so someone reading only the newest line would miss the abort. Fixed: the result line now carries `api_pair=applied` or `api_pair=restored`.
 
 Both were applied in one commit. Gitar did not run the script on a device.
+
+## cubic (GitHub App, `cubic-dev-ai`)
+
+Reviewed pull request #1 twice, once on the branch as it stood after the CodeRabbit fixes and once again after the next commit. Its second pass reports "3 issues found and verified against the latest diff". Concrete points:
+
+- **P1: "The restore skips an originally unset property, leaving it at 35 when the other write fails. Delete originally unset properties with `resetprop -d`, then verify both values before logging the pair as restored."** The same hole Gitar found, and it was fixed in the same commit: an originally unset property is deleted again, both values are read back, and the result line reports `api_pair=applied`, `api_pair=restored` or `api_pair=restore-failed`, with a failed rollback turning the line into `FAILED` instead of `OK`.
+- **P2: "An executable but incompatible `/system/bin/timeout` makes `find_timeout()` return before testing `/debug_ramdisk/timeout`; the later probe then skips the script even when the fallback works."** Right, and a real bug: the first executable candidate was taken without being probed. Each candidate is now probed before it is accepted, and a test with a broken first candidate and a working second one confirms it falls through instead of skipping.
+- **P3: "The watchdog's timeout path terminates the script with `SIGKILL`, so it does not end in `exit 0`."** Right about the README wording. It now says normal return paths end in `exit 0` and names the watchdog as the one path that does not.
+- **P3: "This failure record breaks the documented two-line, boot-correlated log format."** Right. The rejected-properties line now carries the boot id too, and the README describes the optional third line and the single-line `SKIPPED` paths.
+- **P3: "The watchdog itself runs `sleep`, so this blanket claim is inaccurate."** Right. The README now says there is no `sleep` in the property path and that the watchdog's own sleep is bounded.
+- **P3: the file list in the risks section omitted the `post-fs-data.d` location.** Right, it now names the chosen script in either directory.
+
+Everything cubic raised was acted on, in two commits (code, then README).
 
 ## SonarQube Cloud (GitHub App, `sonarqube-cloud-us`)
 
