@@ -28,24 +28,33 @@
 #   properties, and two writers means the last one to run decides.
 #
 # DISABLE / UNDO
-#   Rename the file (for example .off) or delete it, then reboot. The props
-#   are runtime-only, so the next boot comes up with the GSI's own values.
+#   chmod -x the file, move it out of /data/adb/post-fs-data.d/, or delete it,
+#   then reboot. A rename is not enough: Magisk runs every executable regular
+#   file in this directory whatever it is called, so `mv x.sh x.sh.off` keeps
+#   running it. The props are runtime-only, so the next boot comes up with the
+#   GSI's own values.
 #   Recovery if a boot is blocked: Magisk safe mode (hold Volume Down while
-#   booting) or recovery, then delete the file.
+#   booting) or recovery, then chmod -x or delete the file.
 #
 # LOG
-#   One line per boot in /data/adb/pixel9a-fingerprint-post-fs-data.log
+#   Two lines per boot in /data/adb/pixel9a-fingerprint-post-fs-data.log
 #   (root only), separate from the service.d variant's log so the two cannot
-#   be confused.
+#   be confused: a START line and then an OK or FAILED line, both carrying the
+#   kernel's boot id. A START with no matching result means the run was cut
+#   short, so an interrupted boot can never be read as the previous boot's
+#   success.
 #
 # BOOT SAFETY (the whole point of this variant)
 #   1. No `set -e` and no `set -u`: a failing command must never abort a
 #      post-fs-data script, and an unset variable must never do it either.
-#   2. Every external call that can wait is bounded. resetprop runs under
-#      `timeout -s KILL` when the device has it, and the script never sleeps
-#      and never loops on a condition without a fixed counter.
-#   3. A watchdog kills this script with SIGKILL after WATCHDOG_SECONDS, so
-#      even a hang this file did not anticipate cannot hold boot past that.
+#   2. Every external call that can wait is bounded, and there is no unbounded
+#      path at all: every resetprop call runs under `timeout -s KILL`. If the
+#      device has no `timeout` that accepts those flags, the script logs that
+#      and does nothing rather than run an unbounded command on the boot path.
+#      It never sleeps and never loops on a condition without a fixed counter.
+#   3. A watchdog, started before any other work, kills this script with
+#      SIGKILL after WATCHDOG_SECONDS, so even a hang this file did not
+#      anticipate cannot hold boot past that.
 #   4. Every path ends in `exit 0`, including "resetprop is missing", "not
 #      root" and "the log could not be written". Magisk only cares about the
 #      exit status and the clock: this script can fail to do its job, it
@@ -92,29 +101,24 @@ log_line() {
 }
 
 # --- bounded execution -------------------------------------------------------
-# Run a command under a hard per-call timeout when the device has `timeout`
-# (toybox ships it). Without it the command runs directly: every command used
-# below returns immediately, so this is a guard against the unexpected, not
-# the main defence.
+# Every resetprop call runs under a hard per-call timeout (toybox ships
+# `timeout`). There is deliberately no fallback that runs the command
+# unbounded: this is the synchronous boot path, so a call that cannot be
+# bounded is a call this script does not make. find_timeout() is what decides
+# that, and it runs inside main() so the watchdog is already armed.
 TIMEOUT_BIN=''
-for candidate in /system/bin/timeout /debug_ramdisk/timeout; do
-    if [ -x "$candidate" ]; then
-        TIMEOUT_BIN="$candidate"
-        break
-    fi
-done
-# Only use it if it accepts the flags this script passes. A `timeout` that
-# rejected them would make every resetprop call look like a failure.
-if [ -n "$TIMEOUT_BIN" ] && ! "$TIMEOUT_BIN" -s KILL 1 true >/dev/null 2>&1; then
-    TIMEOUT_BIN=''
-fi
+find_timeout() {
+    for candidate in /system/bin/timeout /debug_ramdisk/timeout; do
+        if [ -x "$candidate" ]; then
+            TIMEOUT_BIN="$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
 
 bounded() {
-    if [ -n "$TIMEOUT_BIN" ]; then
-        "$TIMEOUT_BIN" -s KILL "$CALL_TIMEOUT" "$@" >/dev/null 2>&1
-        return $?
-    fi
-    "$@" >/dev/null 2>&1
+    "$TIMEOUT_BIN" -s KILL "$CALL_TIMEOUT" "$@" >/dev/null 2>&1
     return $?
 }
 
@@ -151,11 +155,36 @@ stop_watchdog() {
     return 0
 }
 
+# --- boot identity -----------------------------------------------------------
+# The kernel's boot id changes every boot. Logging it makes an interrupted run
+# distinguishable from an earlier boot's success.
+BOOT_ID=''
+read_boot_id() {
+    BOOT_ID="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
+    if [ -z "$BOOT_ID" ]; then
+        BOOT_ID='unknown'
+    fi
+    return 0
+}
+
 # --- main --------------------------------------------------------------------
 main() {
     # Magisk runs post-fs-data as root; if that is ever not the case, do nothing.
     if [ "$(id -u 2>/dev/null)" != '0' ]; then
         log_line 'SKIPPED: not running as root'
+        return 0
+    fi
+
+    read_boot_id
+    log_line "START stage=post-fs-data boot=$BOOT_ID pid=$SELF_PID"
+
+    # A `timeout` that rejected the flags used below would make every resetprop
+    # call look like a failure, so probe it once and treat it as absent if the
+    # probe fails. With no usable `timeout` the script stops here: an unbounded
+    # resetprop on the boot path is exactly what this variant must not do.
+    if ! find_timeout || ! "$TIMEOUT_BIN" -s KILL 1 true >/dev/null 2>&1; then
+        TIMEOUT_BIN=''
+        log_line "SKIPPED: no usable timeout binary, refusing to run resetprop unbounded on the boot path boot=$BOOT_ID"
         return 0
     fi
 
@@ -204,8 +233,26 @@ main() {
     put ro.product.device tegu
     put ro.product.model "$TARGET_MODEL"
     put ro.product.manufacturer Google
+
+    # ro.product.first_api_level and ro.board.first_api_level are read by vold
+    # and keystore during early boot, which is why they are the riskiest two
+    # properties this variant sets. Write them as a pair and put both back if
+    # either one does not take, so a half-changed pair cannot reach those
+    # readers. Reading them back is the only way to know.
+    orig_product_api="$(getprop ro.product.first_api_level 2>/dev/null)"
+    orig_board_api="$(getprop ro.board.first_api_level 2>/dev/null)"
     put ro.product.first_api_level "$TARGET_FIRST_API_LEVEL"
     put ro.board.first_api_level "$TARGET_FIRST_API_LEVEL"
+    if [ "$(getprop ro.product.first_api_level 2>/dev/null)" != "$TARGET_FIRST_API_LEVEL" ] ||
+       [ "$(getprop ro.board.first_api_level 2>/dev/null)" != "$TARGET_FIRST_API_LEVEL" ]; then
+        if [ -n "$orig_product_api" ]; then
+            bounded "$RESETPROP" -n ro.product.first_api_level "$orig_product_api"
+        fi
+        if [ -n "$orig_board_api" ]; then
+            bounded "$RESETPROP" -n ro.board.first_api_level "$orig_board_api"
+        fi
+        log_line "ABORTED first_api_level pair: put back ${orig_product_api:-unset}/${orig_board_api:-unset} so vold and keystore never see a half-changed pair boot=$BOOT_ID"
+    fi
 
     # ro.build.id is the running GSI's own build ID; only rewrite it when it
     # differs from the reported device profile's build ID.
@@ -232,9 +279,9 @@ main() {
     got_model="$(getprop ro.product.model 2>/dev/null)"
 
     if [ "$got_fingerprint" = "$TARGET_FINGERPRINT" ] && [ "$got_model" = "$TARGET_MODEL" ]; then
-        log_line "OK fingerprint=$TARGET_FINGERPRINT props=${ok_count}ok/${fail_count}fail verified=yes stage=post-fs-data"
+        log_line "OK fingerprint=$TARGET_FINGERPRINT props=${ok_count}ok/${fail_count}fail verified=yes stage=post-fs-data boot=$BOOT_ID"
     else
-        log_line "FAILED fingerprint=$TARGET_FINGERPRINT props=${ok_count}ok/${fail_count}fail verified=no actual_fingerprint=${got_fingerprint} actual_model=${got_model} stage=post-fs-data"
+        log_line "FAILED fingerprint=$TARGET_FINGERPRINT props=${ok_count}ok/${fail_count}fail verified=no actual_fingerprint=${got_fingerprint} actual_model=${got_model} stage=post-fs-data boot=$BOOT_ID"
     fi
 
     if [ -n "$failed_props" ]; then
@@ -244,6 +291,8 @@ main() {
     return 0
 }
 
+# The watchdog is armed before anything else runs, so even the timeout probe
+# and the log write are inside its window.
 start_watchdog
 main
 stop_watchdog
