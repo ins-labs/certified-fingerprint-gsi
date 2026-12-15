@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # =============================================================================
-# pixel9a-fingerprint.sh - Magisk late_start service script
+# pixel9a-fingerprint-7c48ea64.sh - Magisk late_start service script
 #
 # WHAT IT DOES
 #   Overrides a fixed list of build/product properties at every boot so the
@@ -15,24 +15,31 @@
 #   December 2025 (Android 16 QPR2), release-keys, type user.
 #   Source of the build ID and codename: Google's factory image page,
 #   https://developers.google.com/android/images  ("tegu" for Pixel 9a,
-#   16.0.0 (BP4A.251205.006, Dec 2025)). Source of build number 14401865:
-#   Google's Android 16 QPR2 GSI release page for the same build ID,
+#   16.0.0 (BP4A.251205.006, Dec 2025)). Source of build number 14401865 and
+#   the December 2025 security patch: Google's Android 16 QPR2 GSI release
+#   page for the same build ID,
 #   https://developer.android.com/topic/generic-system-image/releases
 #
 # INSTALL
 #   Copy to /data/adb/service.d/ , chmod 755 , reboot.
 #
 # DISABLE / UNDO
-#   Disable: rename the file (for example pixel9a-fingerprint.sh.off) or delete
-#   it, then reboot. Reversible: delete the file and reboot - the props are
-#   runtime-only and the next boot comes up with the original GSI values again.
-#   This file is the only change this script makes to the device.
+#   Disable: rename the file (for example pixel9a-fingerprint-7c48ea64.sh.off)
+#   or delete it, then reboot. Reversible: delete the file and reboot - the
+#   props are runtime-only and the next boot comes up with the original GSI
+#   values again. This file is the only change this script makes to the device.
 #
 # LOG
-#   One line per boot in /data/local/tmp/fingerprint.log
+#   One line per boot in /data/adb/pixel9a-fingerprint.log (root only).
+#
+# NOTE ON TIMING
+#   late_start service runs after zygote has started, and zygote reads the
+#   build properties into android.os.Build before that. Apps that read
+#   SystemProperties (getprop) see these values; code paths that read
+#   android.os.Build.* may still see the GSI values. See README.
 # =============================================================================
 
-LOG=/data/local/tmp/fingerprint.log
+LOG=/data/adb/pixel9a-fingerprint.log
 
 TARGET_FINGERPRINT='google/tegu/tegu:16/BP4A.251205.006/14401865:user/release-keys'
 TARGET_DESCRIPTION='tegu-user 16 BP4A.251205.006 14401865 release-keys'
@@ -43,7 +50,7 @@ TARGET_FIRST_API_LEVEL='35'
 log_line() {
     # One timestamped line per run; never let a log failure disturb boot.
     printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" "$*" >>"$LOG" 2>/dev/null
-    chmod 644 "$LOG" 2>/dev/null
+    chmod 600 "$LOG" 2>/dev/null
     return 0
 }
 
@@ -85,6 +92,11 @@ put ro.build.fingerprint "$TARGET_FINGERPRINT"
 put ro.build.description "$TARGET_DESCRIPTION"
 put ro.build.tags release-keys
 put ro.build.type user
+put ro.build.version.incremental 14401865
+put ro.build.display.id "$TARGET_BUILD_ID"
+put ro.build.flavor tegu-user
+put ro.build.product tegu
+put ro.build.version.security_patch 2025-12-05
 put ro.product.brand google
 put ro.product.name tegu
 put ro.product.device tegu
@@ -117,10 +129,15 @@ while [ "$attempt" -lt 3 ]; do
     sleep 1
 done
 
-if [ "$got_fingerprint" = "$TARGET_FINGERPRINT" ]; then
+# Read both values once more after the loop, so the log reports what the phone
+# actually ended up with and not what the last check saw.
+got_fingerprint="$(getprop ro.build.fingerprint 2>/dev/null)"
+got_model="$(getprop ro.product.model 2>/dev/null)"
+
+if [ "$got_fingerprint" = "$TARGET_FINGERPRINT" ] && [ "$got_model" = "$TARGET_MODEL" ]; then
     log_line "OK fingerprint=$TARGET_FINGERPRINT props=${ok_count}ok/${fail_count}fail verified=yes"
 else
-    log_line "FAILED fingerprint=$TARGET_FINGERPRINT props=${ok_count}ok/${fail_count}fail verified=no actual=${got_fingerprint}"
+    log_line "FAILED fingerprint=$TARGET_FINGERPRINT props=${ok_count}ok/${fail_count}fail verified=no actual_fingerprint=${got_fingerprint} actual_model=${got_model}"
 fi
 
 if [ -n "$failed_props" ]; then
