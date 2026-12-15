@@ -239,18 +239,29 @@ main() {
     # properties this variant sets. Write them as a pair and put both back if
     # either one does not take, so a half-changed pair cannot reach those
     # readers. Reading them back is the only way to know.
+    #
+    # restore_prop puts one property back the way it was, including the case
+    # where it was not set at all before this run: then it is deleted again
+    # rather than left holding the value this script failed to apply cleanly.
+    restore_prop() {
+        if [ -n "$2" ]; then
+            bounded "$RESETPROP" -n "$1" "$2"
+        else
+            bounded "$RESETPROP" --delete "$1"
+        fi
+        return 0
+    }
+
     orig_product_api="$(getprop ro.product.first_api_level 2>/dev/null)"
     orig_board_api="$(getprop ro.board.first_api_level 2>/dev/null)"
     put ro.product.first_api_level "$TARGET_FIRST_API_LEVEL"
     put ro.board.first_api_level "$TARGET_FIRST_API_LEVEL"
+    api_pair='applied'
     if [ "$(getprop ro.product.first_api_level 2>/dev/null)" != "$TARGET_FIRST_API_LEVEL" ] ||
        [ "$(getprop ro.board.first_api_level 2>/dev/null)" != "$TARGET_FIRST_API_LEVEL" ]; then
-        if [ -n "$orig_product_api" ]; then
-            bounded "$RESETPROP" -n ro.product.first_api_level "$orig_product_api"
-        fi
-        if [ -n "$orig_board_api" ]; then
-            bounded "$RESETPROP" -n ro.board.first_api_level "$orig_board_api"
-        fi
+        restore_prop ro.product.first_api_level "$orig_product_api"
+        restore_prop ro.board.first_api_level "$orig_board_api"
+        api_pair='restored'
         log_line "ABORTED first_api_level pair: put back ${orig_product_api:-unset}/${orig_board_api:-unset} so vold and keystore never see a half-changed pair boot=$BOOT_ID"
     fi
 
@@ -279,9 +290,9 @@ main() {
     got_model="$(getprop ro.product.model 2>/dev/null)"
 
     if [ "$got_fingerprint" = "$TARGET_FINGERPRINT" ] && [ "$got_model" = "$TARGET_MODEL" ]; then
-        log_line "OK fingerprint=$TARGET_FINGERPRINT props=${ok_count}ok/${fail_count}fail verified=yes stage=post-fs-data boot=$BOOT_ID"
+        log_line "OK fingerprint=$TARGET_FINGERPRINT props=${ok_count}ok/${fail_count}fail verified=yes api_pair=$api_pair stage=post-fs-data boot=$BOOT_ID"
     else
-        log_line "FAILED fingerprint=$TARGET_FINGERPRINT props=${ok_count}ok/${fail_count}fail verified=no actual_fingerprint=${got_fingerprint} actual_model=${got_model} stage=post-fs-data boot=$BOOT_ID"
+        log_line "FAILED fingerprint=$TARGET_FINGERPRINT props=${ok_count}ok/${fail_count}fail verified=no actual_fingerprint=${got_fingerprint} actual_model=${got_model} api_pair=$api_pair stage=post-fs-data boot=$BOOT_ID"
     fi
 
     if [ -n "$failed_props" ]; then
