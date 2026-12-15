@@ -1,6 +1,6 @@
 # Reviews
 
-Two independent AI reviewers went over the script and the README on 2026-12-15, before and after the first commit. A third review, from CodeRabbit on the pull request, came later and is recorded near the end. Each section names the reviewer, what it said, and what was done about it.
+Two independent AI reviewers went over the script and the README on 2026-12-15, before and after the first commit. Later reviews, from AI reviewers that run as GitHub Apps on the pull request itself, are recorded near the end: CodeRabbit, Gitar and SonarQube Cloud. Each section names the reviewer, what it said, and what was done about it.
 
 Neither reviewer ran the script on a device. Neither did I: nothing in this repository has been executed on a phone.
 
@@ -58,6 +58,19 @@ All four were right, so all four were fixed in `1bec567`:
 - The log writes a `START` line and then `OK` or `FAILED`, both carrying the kernel's boot id from `/proc/sys/kernel/random/boot_id`, so a run that was cut short is visible.
 
 Nothing it raised was skipped, and it asked for no change to the property list or the install paths. It did not run the script on a device.
+
+## Gitar (GitHub App, `gitar-bot`)
+
+Reviewed pull request #1 at commit `1bec567`. Its verdict line reads "Code Review: Approved with suggestions", with two findings, both on the `first_api_level` pair block that CodeRabbit's review had produced:
+
+- **Edge case: "Pair restore skips props that were originally unset."** Right. The restore was skipped when the property had no value before the run, which left the new value in place for that one property, so the pair could still end up half-changed, just in the other direction. Fixed: a property that had no original value is deleted again with `resetprop --delete`, so both properties are restored in the same sense.
+- **Quality: "Aborted first_api_level pair still counted as OK in final log line."** Also right. The last line of the log said `verified=yes` with nothing to say the pair had been put back, so someone reading only the newest line would miss the abort. Fixed: the result line now carries `api_pair=applied` or `api_pair=restored`.
+
+Both were applied in one commit. Gitar did not run the script on a device.
+
+## SonarQube Cloud (GitHub App, `sonarqube-cloud-us`)
+
+Ran its automatic analysis on pull request #1 and reported "Quality Gate passed": 0 new issues, 0 accepted issues, 0 security hotspots, 0.0% coverage on new code (there are no tests in this repository to measure). **It produced no findings**, and it did not comment on the script's logic, the property list or the boot-safety design. Its result is a static quality gate, not a review of the approach.
 
 ## Who did not review this
 
