@@ -40,10 +40,12 @@
 #   booting) or recovery, then chmod -x or delete the file.
 #
 # LOG
-#   A START line and then an OK or FAILED line in
-#   /data/adb/bootstate-locked-verified.log (root only), both carrying the
-#   kernel's boot id. A START with no matching result means the run was cut
-#   short, so an interrupted boot cannot be read as an earlier success.
+#   A START line and then an OK, FAILED or SKIPPED line in
+#   /data/adb/bootstate-locked-verified.log (root only), all carrying the
+#   kernel's boot id. SKIPPED means the script decided not to write anything:
+#   no resetprop, no usable timeout, or not running as root (that last one logs
+#   only the SKIPPED line). A START with no matching result means the run was
+#   cut short, so an interrupted boot cannot be read as an earlier success.
 #
 # BOOT SAFETY
 #   1. No `set -e` and no `set -u`: no failing command and no unset variable can
@@ -71,8 +73,14 @@
 # =============================================================================
 
 LOG=/data/adb/bootstate-locked-verified.log
-WATCHDOG_SECONDS=10
-CALL_TIMEOUT=3
+# The watchdog is budgeted against the whole transaction, not against one call.
+# Six writes plus six rollback writes, each bounded at CALL_TIMEOUT, is 24
+# seconds in the worst case, so the watchdog sits above that at 26 and still
+# well under Magisk's 35-second cap for a post-fs-data script. A watchdog that
+# fired mid-transaction would kill the script with a half-applied set and no
+# rollback, which is the one outcome this script exists to prevent.
+CALL_TIMEOUT=2
+WATCHDOG_SECONDS=26
 
 # --- logging: never allowed to fail the script -------------------------------
 log_line() {
@@ -204,18 +212,13 @@ ro.adb.secure:1'
     orig_secure="$(getprop ro.secure 2>/dev/null)"
     orig_adb_secure="$(getprop ro.adb.secure 2>/dev/null)"
 
-    ok_count=0
-    fail_count=0
-    failed_props=''
-
-    # put <prop> <value>  -- set one property, count success/failure.
+    # put <prop> <value>  -- set one property.
+    # The exit status is not treated as the answer: the read-back below is. A
+    # resetprop that returns non-zero but leaves the right value in place, or
+    # one that returns zero and does not, is caught by reading the value, which
+    # is the only thing the result line may report.
     put() {
-        if bounded "$RESETPROP" -n "$1" "$2"; then
-            ok_count=$((ok_count + 1))
-        else
-            fail_count=$((fail_count + 1))
-            failed_props="$failed_props $1"
-        fi
+        bounded "$RESETPROP" -n "$1" "$2"
         return 0
     }
 
@@ -296,14 +299,18 @@ ro.adb.secure:1'
         fi
     fi
 
-    if [ "$boot_state" = 'applied' ]; then
-        log_line "OK props=${ok_count}ok/${fail_count}fail verified=yes boot_state=applied stage=post-fs-data boot=$BOOT_ID"
-    else
-        log_line "FAILED props=${ok_count}ok/${fail_count}fail verified=no boot_state=$boot_state stage=post-fs-data boot=$BOOT_ID"
-    fi
+    # How many of the six read back correctly. This, not the exit status of the
+    # writes, is what the result line reports.
+    bad_count=0
+    for _m in $mismatched; do
+        bad_count=$((bad_count + 1))
+    done
+    verified_count=$((6 - bad_count))
 
-    if [ -n "$failed_props" ]; then
-        log_line "FAILED props that resetprop rejected:$failed_props boot=$BOOT_ID"
+    if [ "$boot_state" = 'applied' ]; then
+        log_line "OK values=${verified_count}/6 verified=yes boot_state=applied stage=post-fs-data boot=$BOOT_ID"
+    else
+        log_line "FAILED values=${verified_count}/6 verified=no boot_state=$boot_state stage=post-fs-data boot=$BOOT_ID"
     fi
 
     return 0
