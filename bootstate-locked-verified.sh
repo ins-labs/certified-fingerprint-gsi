@@ -73,14 +73,18 @@
 # =============================================================================
 
 LOG=/data/adb/bootstate-locked-verified.log
-# The watchdog is budgeted against the whole transaction, not against one call.
-# Six writes plus six rollback writes, each bounded at CALL_TIMEOUT, is 24
-# seconds in the worst case, so the watchdog sits above that at 26 and still
-# well under Magisk's 35-second cap for a post-fs-data script. A watchdog that
-# fired mid-transaction would kill the script with a half-applied set and no
-# rollback, which is the one outcome this script exists to prevent.
-CALL_TIMEOUT=2
-WATCHDOG_SECONDS=26
+# The watchdog is budgeted against every bounded call in the worst case, not
+# against one call and not against the happy path:
+#   6 writes + 2 property listings + 6 rollback writes = 14 calls
+#   14 calls at CALL_TIMEOUT=1 is 14 seconds, plus the getprop reads, which are
+#   local and not individually bounded but are covered by the 6-second margin.
+# The watchdog sits at 20 seconds, comfortably above that and still far below
+# Magisk's 35-second cap for a post-fs-data script. A watchdog that fired
+# mid-transaction would kill the script with a half-applied set and no
+# rollback, which is the one outcome this script exists to prevent. If a future
+# change adds a bounded call, this budget has to grow with it.
+CALL_TIMEOUT=1
+WATCHDOG_SECONDS=20
 
 # --- logging: never allowed to fail the script -------------------------------
 log_line() {
@@ -216,28 +220,49 @@ ro.adb.secure:1'
 
     # Which of the six existed at all before the run, from one listing of the
     # property store. This is the only way to tell absent from empty.
+    #
+    # The listing must succeed. If it times out or prints nothing, every
+    # presence flag would be zero and a rollback would then delete properties
+    # that existed before the run, so a failed listing means no writes at all.
+    #
+    # resetprop prints its listing as [name]: [value], so the pattern has to
+    # match the bracketed form; a plain name= pattern never matches and leaves
+    # every flag at zero, which is the same failure by another route.
     prop_list="$("$TIMEOUT_BIN" -s KILL "$CALL_TIMEOUT" "$RESETPROP" 2>/dev/null)"
+    if [ $? -ne 0 ] || [ -z "$prop_list" ]; then
+        log_line "SKIPPED: property listing failed, nothing to compare against boot=$BOOT_ID"
+        return 0
+    fi
     present_verifiedbootstate=0
     present_flash_locked=0
     present_veritymode=0
     present_debuggable=0
     present_secure=0
     present_adb_secure=0
-    case "$prop_list" in *'ro.boot.verifiedbootstate='*) present_verifiedbootstate=1 ;; esac
-    case "$prop_list" in *'ro.boot.flash.locked='*) present_flash_locked=1 ;; esac
-    case "$prop_list" in *'ro.boot.veritymode='*) present_veritymode=1 ;; esac
-    case "$prop_list" in *'ro.debuggable='*) present_debuggable=1 ;; esac
-    case "$prop_list" in *'ro.secure='*) present_secure=1 ;; esac
-    case "$prop_list" in *'ro.adb.secure='*) present_adb_secure=1 ;; esac
+    case "$prop_list" in *'[ro.boot.verifiedbootstate]:'*) present_verifiedbootstate=1 ;; esac
+    case "$prop_list" in *'[ro.boot.flash.locked]:'*) present_flash_locked=1 ;; esac
+    case "$prop_list" in *'[ro.boot.veritymode]:'*) present_veritymode=1 ;; esac
+    case "$prop_list" in *'[ro.debuggable]:'*) present_debuggable=1 ;; esac
+    case "$prop_list" in *'[ro.secure]:'*) present_secure=1 ;; esac
+    case "$prop_list" in *'[ro.adb.secure]:'*) present_adb_secure=1 ;; esac
 
     # Remember the original values before anything is written, so a rollback can
     # put the device back exactly as it was.
-    orig_verifiedbootstate="$(getprop ro.boot.verifiedbootstate 2>/dev/null)"
-    orig_flash_locked="$(getprop ro.boot.flash.locked 2>/dev/null)"
-    orig_veritymode="$(getprop ro.boot.veritymode 2>/dev/null)"
-    orig_debuggable="$(getprop ro.debuggable 2>/dev/null)"
-    orig_secure="$(getprop ro.secure 2>/dev/null)"
-    orig_adb_secure="$(getprop ro.adb.secure 2>/dev/null)"
+    # Every original value is read before the first write, and a read that fails
+    # stops the run: a snapshot that silently recorded nothing is what makes a
+    # rollback destructive. An empty value that getprop returned successfully is
+    # a real value and is kept.
+    snapshot_ok=1
+    orig_verifiedbootstate="$(getprop ro.boot.verifiedbootstate 2>/dev/null)" || snapshot_ok=0
+    orig_flash_locked="$(getprop ro.boot.flash.locked 2>/dev/null)" || snapshot_ok=0
+    orig_veritymode="$(getprop ro.boot.veritymode 2>/dev/null)" || snapshot_ok=0
+    orig_debuggable="$(getprop ro.debuggable 2>/dev/null)" || snapshot_ok=0
+    orig_secure="$(getprop ro.secure 2>/dev/null)" || snapshot_ok=0
+    orig_adb_secure="$(getprop ro.adb.secure 2>/dev/null)" || snapshot_ok=0
+    if [ "$snapshot_ok" != '1' ]; then
+        log_line "SKIPPED: could not read the original values, refusing to change anything boot=$BOOT_ID"
+        return 0
+    fi
 
     # put <prop> <value>  -- set one property.
     # The exit status is not treated as the answer: the read-back below is. A
@@ -300,6 +325,10 @@ ro.adb.secure:1'
         # One listing after the rollback, so a property that should be gone is
         # checked for absence and not only for an empty value.
         after_list="$("$TIMEOUT_BIN" -s KILL "$CALL_TIMEOUT" "$RESETPROP" 2>/dev/null)"
+        after_ok=1
+        if [ $? -ne 0 ] || [ -z "$after_list" ]; then
+            after_ok=0
+        fi
 
         # restored_ok <name> <original value> <was present>
         restored_ok() {
@@ -310,8 +339,11 @@ ro.adb.secure:1'
                 fi
                 return 1
             fi
+            if [ "$after_ok" != '1' ]; then
+                return 1
+            fi
             case "$after_list" in
-                *"$1="*) return 1 ;;
+                *"[$1]:"*) return 1 ;;
             esac
             if [ -z "$_now" ]; then
                 return 0
