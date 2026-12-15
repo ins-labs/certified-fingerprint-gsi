@@ -261,8 +261,20 @@ main() {
        [ "$(getprop ro.board.first_api_level 2>/dev/null)" != "$TARGET_FIRST_API_LEVEL" ]; then
         restore_prop ro.product.first_api_level "$orig_product_api"
         restore_prop ro.board.first_api_level "$orig_board_api"
-        api_pair='restored'
-        log_line "ABORTED first_api_level pair: put back ${orig_product_api:-unset}/${orig_board_api:-unset} so vold and keystore never see a half-changed pair boot=$BOOT_ID"
+
+        # Confirm the rollback actually took. A rollback that did not take is
+        # worse than none, because the rest of the log would read as a clean
+        # boot, so this is read back like any other write and the result line
+        # below refuses to call the boot OK when it did not take.
+        now_product_api="$(getprop ro.product.first_api_level 2>/dev/null)"
+        now_board_api="$(getprop ro.board.first_api_level 2>/dev/null)"
+        if [ "$now_product_api" = "$orig_product_api" ] && [ "$now_board_api" = "$orig_board_api" ]; then
+            api_pair='restored'
+            log_line "ABORTED first_api_level pair: put back ${orig_product_api:-unset}/${orig_board_api:-unset} and read back, so vold and keystore never see a half-changed pair boot=$BOOT_ID"
+        else
+            api_pair='restore-failed'
+            log_line "ABORTED first_api_level pair: rollback DID NOT take, expected ${orig_product_api:-unset}/${orig_board_api:-unset} got ${now_product_api:-unset}/${now_board_api:-unset} boot=$BOOT_ID"
+        fi
     fi
 
     # ro.build.id is the running GSI's own build ID; only rewrite it when it
@@ -289,7 +301,8 @@ main() {
     got_fingerprint="$(getprop ro.build.fingerprint 2>/dev/null)"
     got_model="$(getprop ro.product.model 2>/dev/null)"
 
-    if [ "$got_fingerprint" = "$TARGET_FINGERPRINT" ] && [ "$got_model" = "$TARGET_MODEL" ]; then
+    if [ "$got_fingerprint" = "$TARGET_FINGERPRINT" ] && [ "$got_model" = "$TARGET_MODEL" ] &&
+       [ "$api_pair" != 'restore-failed' ]; then
         log_line "OK fingerprint=$TARGET_FINGERPRINT props=${ok_count}ok/${fail_count}fail verified=yes api_pair=$api_pair stage=post-fs-data boot=$BOOT_ID"
     else
         log_line "FAILED fingerprint=$TARGET_FINGERPRINT props=${ok_count}ok/${fail_count}fail verified=no actual_fingerprint=${got_fingerprint} actual_model=${got_model} api_pair=$api_pair stage=post-fs-data boot=$BOOT_ID"
