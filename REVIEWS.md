@@ -1,6 +1,6 @@
 # Reviews
 
-Two independent AI reviewers went over the script and the README on 2026-12-15, before and after the first commit. Each section names the model or provider, what it said, and what was done about it. The last section is my own call where they disagreed.
+Two independent AI reviewers went over the script and the README on 2026-12-15, before and after the first commit. A third review, from CodeRabbit on the pull request, came later and is recorded near the end. Each section names the reviewer, what it said, and what was done about it.
 
 Neither reviewer ran the script on a device. Neither did I: nothing in this repository has been executed on a phone.
 
@@ -38,6 +38,26 @@ Neither reviewer ran the script on a device. Neither did I: nothing in this repo
 **The `first_api_level` properties.** Gemini said re-evaluate them, Claude said delete them as the riskiest properties for boot and keystore behaviour. I kept them. On a real Pixel 9a both are 35, so keeping them makes the reported profile internally consistent with the fingerprint; removing them leaves a Pixel 9a fingerprint sitting on a device that reports an older first API level, which is its own mismatch. Claude's boot concern applies to `post-fs-data`; at `late_start` the boot-critical consumers have already started. Both reviewers agree they do nothing for Play certification, so if the goal is the smallest possible change, deleting those two lines is the safer edit.
 
 **Verification.** Claude is right that `getprop` after `resetprop` proves little about what apps see. The log line stays, because it does catch a `resetprop` that refused a property, but the README now says plainly that it validates the property store and not the Java layer.
+
+## CodeRabbit (GitHub App, Advanced plan, free for public repositories)
+
+Reviewed pull request #1 on 2026-12-15, first at commit `18de893` (the branch as opened) and then at `1bec567` after the fixes below.
+
+**Verdict: Merge Risk Low, "Change: Feature", nothing blocking.** It raised three architecture findings (two minor, one trivial) and one inline comment (minor). Quoted close to its own words:
+
+- **Inline comment, minor, functional correctness, on the disable instructions:** "After the documented `chmod 755` installation, appending `.off` leaves the script executable. Magisk selects executable regular files without checking the filename suffix, so the script still applies the properties on the next boot." It asked for `chmod -x`, moving the file out of `/data/adb/post-fs-data.d/`, or deletion instead.
+- **Minor, architecture:** "The new synchronous hook does not enforce the documented ten-second bound on its work. The timeout compatibility probe runs before the watchdog starts. If no compatible timeout is selected, `resetprop` runs directly, and the watchdog signals only the shell, not the active command."
+- **Minor, architecture:** "The early hook can return control after publishing only part of the profile. The two first-API-level values are written separately, failures do not stop the sequence, and neither value is read back or restored... The early hook must either preserve the platform's boot-sensitive values or contain a failed transition before those readers proceed."
+- **Trivial, architecture:** "The new log does not provide the documented one-result-per-boot record. If a successful boot is followed by a run killed before read-back, the previous boot's success remains the newest entry, with the same stage marker and no boot identifier."
+
+All four were right, so all four were fixed in `1bec567`:
+
+- The disable instruction now says `chmod -x`, move the file out of the directory, or delete it, and states that a rename is not enough because Magisk runs executable files whatever they are called. The same correction was applied to the `service.d` script's header, which carried the same wrong instruction.
+- The watchdog is armed before anything else, including the `timeout` probe. There is no unbounded path left: if no usable `timeout` binary is found, the script logs that and stops instead of running `resetprop` unbounded on the boot path.
+- The two `first_api_level` values are written as a pair, read back, and both restored if either one does not take, with an `ABORTED` line in the log, so a half-changed pair cannot reach vold or keystore.
+- The log writes a `START` line and then `OK` or `FAILED`, both carrying the kernel's boot id from `/proc/sys/kernel/random/boot_id`, so a run that was cut short is visible.
+
+Nothing it raised was skipped, and it asked for no change to the property list or the install paths. It did not run the script on a device.
 
 ## Who did not review this
 
