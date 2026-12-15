@@ -1,0 +1,6 @@
+id=bootstate-locked-verified
+name=Boot state: locked and verified
+version=2026.12.15-1930
+versionCode=202612151930
+author=ins-sherbeeny
+description=Reports a locked, verified boot state in the property store at post-fs-data: verifiedbootstate=green, flash.locked=1, veritymode=enforcing, debuggable=0, secure=1, adb.secure=1. Property store only: it does not change the bootloader or AVB state, and hardware attestation still reports the truth.
