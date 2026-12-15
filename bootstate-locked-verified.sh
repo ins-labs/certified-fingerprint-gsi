@@ -181,6 +181,16 @@ main() {
         return 0
     fi
 
+    # getprop is required, not optional: every claim this script makes is a
+    # read-back, and a snapshot taken through a missing or failing getprop would
+    # record every original value as empty. That is how a rollback ends up
+    # deleting properties instead of restoring them, so without getprop the
+    # script does nothing at all.
+    if ! command -v getprop >/dev/null 2>&1; then
+        log_line "SKIPPED: getprop not found, nothing can be read back boot=$BOOT_ID"
+        return 0
+    fi
+
     # The six values this script reports. Each entry is name:value; the read-back
     # below walks the same list, so a value can never be claimed without being
     # checked.
@@ -191,17 +201,34 @@ ro.debuggable:0
 ro.secure:1
 ro.adb.secure:1'
 
-    # restore_prop puts one property back the way it was, including the case
-    # where it was not set at all before this run: then it is deleted again
-    # rather than left holding a value this script failed to apply cleanly.
+    # restore_prop puts one property back the way it was. Presence is tracked
+    # separately from the value, because "was present with an empty value" and
+    # "did not exist" are different states that getprop renders identically: the
+    # first is restored as an empty value, only the second is deleted.
     restore_prop() {
-        if [ -n "$2" ]; then
+        if [ "$3" = '1' ]; then
             bounded "$RESETPROP" -n "$1" "$2"
         else
             bounded "$RESETPROP" --delete "$1"
         fi
         return 0
     }
+
+    # Which of the six existed at all before the run, from one listing of the
+    # property store. This is the only way to tell absent from empty.
+    prop_list="$("$TIMEOUT_BIN" -s KILL "$CALL_TIMEOUT" "$RESETPROP" 2>/dev/null)"
+    present_verifiedbootstate=0
+    present_flash_locked=0
+    present_veritymode=0
+    present_debuggable=0
+    present_secure=0
+    present_adb_secure=0
+    case "$prop_list" in *'ro.boot.verifiedbootstate='*) present_verifiedbootstate=1 ;; esac
+    case "$prop_list" in *'ro.boot.flash.locked='*) present_flash_locked=1 ;; esac
+    case "$prop_list" in *'ro.boot.veritymode='*) present_veritymode=1 ;; esac
+    case "$prop_list" in *'ro.debuggable='*) present_debuggable=1 ;; esac
+    case "$prop_list" in *'ro.secure='*) present_secure=1 ;; esac
+    case "$prop_list" in *'ro.adb.secure='*) present_adb_secure=1 ;; esac
 
     # Remember the original values before anything is written, so a rollback can
     # put the device back exactly as it was.
@@ -263,32 +290,42 @@ ro.adb.secure:1'
         # Put all six back, then read them back again: a rollback that did not
         # take is worse than no rollback, because the rest of the log would read
         # as a clean boot.
-        restore_prop ro.boot.verifiedbootstate "$orig_verifiedbootstate"
-        restore_prop ro.boot.flash.locked "$orig_flash_locked"
-        restore_prop ro.boot.veritymode "$orig_veritymode"
-        restore_prop ro.debuggable "$orig_debuggable"
-        restore_prop ro.secure "$orig_secure"
-        restore_prop ro.adb.secure "$orig_adb_secure"
+        restore_prop ro.boot.verifiedbootstate "$orig_verifiedbootstate" "$present_verifiedbootstate"
+        restore_prop ro.boot.flash.locked "$orig_flash_locked" "$present_flash_locked"
+        restore_prop ro.boot.veritymode "$orig_veritymode" "$present_veritymode"
+        restore_prop ro.debuggable "$orig_debuggable" "$present_debuggable"
+        restore_prop ro.secure "$orig_secure" "$present_secure"
+        restore_prop ro.adb.secure "$orig_adb_secure" "$present_adb_secure"
+
+        # One listing after the rollback, so a property that should be gone is
+        # checked for absence and not only for an empty value.
+        after_list="$("$TIMEOUT_BIN" -s KILL "$CALL_TIMEOUT" "$RESETPROP" 2>/dev/null)"
+
+        # restored_ok <name> <original value> <was present>
+        restored_ok() {
+            _now="$(getprop "$1" 2>/dev/null)"
+            if [ "$3" = '1' ]; then
+                if [ "$_now" = "$2" ]; then
+                    return 0
+                fi
+                return 1
+            fi
+            case "$after_list" in
+                *"$1="*) return 1 ;;
+            esac
+            if [ -z "$_now" ]; then
+                return 0
+            fi
+            return 1
+        }
 
         rollback_bad=''
-        if [ "$(get_one ro.boot.verifiedbootstate)" != "$orig_verifiedbootstate" ]; then
-            rollback_bad="$rollback_bad ro.boot.verifiedbootstate"
-        fi
-        if [ "$(get_one ro.boot.flash.locked)" != "$orig_flash_locked" ]; then
-            rollback_bad="$rollback_bad ro.boot.flash.locked"
-        fi
-        if [ "$(get_one ro.boot.veritymode)" != "$orig_veritymode" ]; then
-            rollback_bad="$rollback_bad ro.boot.veritymode"
-        fi
-        if [ "$(get_one ro.debuggable)" != "$orig_debuggable" ]; then
-            rollback_bad="$rollback_bad ro.debuggable"
-        fi
-        if [ "$(get_one ro.secure)" != "$orig_secure" ]; then
-            rollback_bad="$rollback_bad ro.secure"
-        fi
-        if [ "$(get_one ro.adb.secure)" != "$orig_adb_secure" ]; then
-            rollback_bad="$rollback_bad ro.adb.secure"
-        fi
+        restored_ok ro.boot.verifiedbootstate "$orig_verifiedbootstate" "$present_verifiedbootstate" || rollback_bad="$rollback_bad ro.boot.verifiedbootstate"
+        restored_ok ro.boot.flash.locked "$orig_flash_locked" "$present_flash_locked" || rollback_bad="$rollback_bad ro.boot.flash.locked"
+        restored_ok ro.boot.veritymode "$orig_veritymode" "$present_veritymode" || rollback_bad="$rollback_bad ro.boot.veritymode"
+        restored_ok ro.debuggable "$orig_debuggable" "$present_debuggable" || rollback_bad="$rollback_bad ro.debuggable"
+        restored_ok ro.secure "$orig_secure" "$present_secure" || rollback_bad="$rollback_bad ro.secure"
+        restored_ok ro.adb.secure "$orig_adb_secure" "$present_adb_secure" || rollback_bad="$rollback_bad ro.adb.secure"
 
         if [ -n "$rollback_bad" ]; then
             boot_state='restore-failed'
