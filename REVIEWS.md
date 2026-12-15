@@ -1,6 +1,6 @@
 # Reviews
 
-Two independent AI reviewers went over the script and the README on 2026-12-15, before and after the first commit. Later reviews, from AI reviewers that run as GitHub Apps on the pull request itself, are recorded near the end: CodeRabbit, Gitar, cubic and SonarQube Cloud. Each section names the reviewer, what it said, and what was done about it.
+Two independent AI reviewers went over the script and the README on 2026-12-15, before and after the first commit. Later reviews, from AI reviewers that run as GitHub Apps on the pull request itself, are recorded near the end: CodeRabbit, Gitar and cubic. SonarQube Cloud also runs as a GitHub App, but it is a static analysis quality gate rather than an AI reviewer, so it is recorded separately after them. Each section names the reviewer, what it said, and what was done about it.
 
 Neither reviewer ran the script on a device. Neither did I: nothing in this repository has been executed on a phone.
 
@@ -81,7 +81,7 @@ Reviewed pull request #1 twice, once on the branch as it stood after the CodeRab
 
 Everything cubic raised was acted on, in two commits (code, then README).
 
-## SonarQube Cloud (GitHub App, `sonarqube-cloud-us`)
+## SonarQube Cloud (GitHub App, `sonarqube-cloud-us`) - static analysis, not an AI reviewer
 
 Ran its automatic analysis on pull request #1 and reported "Quality Gate passed": 0 new issues, 0 accepted issues, 0 security hotspots, 0.0% coverage on new code (there are no tests in this repository to measure). **It produced no findings**, and it did not comment on the script's logic, the property list or the boot-safety design. Its result is a static quality gate, not a review of the approach.
 
