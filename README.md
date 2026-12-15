@@ -108,11 +108,12 @@ Why it exists: `post-fs-data` runs before zygote starts, so the properties are a
 What it costs: Magisk runs `post-fs-data` scripts synchronously and waits for them, so anything that hangs or crashes there delays or blocks boot. That is the whole trade, and it is why the variant is written the way it is:
 
 - No `set -e` and no `set -u`, so no failed command and no unset variable can abort it.
-- Every `resetprop` call runs under `timeout -s KILL 3` when the device has a `timeout` that accepts those flags, so a call that hangs is killed instead of holding boot.
+- A watchdog is armed before anything else runs and `SIGKILL`s the script after ten seconds, so even a hang it did not anticipate cannot hold boot past that. Magisk's own limit is 35 seconds for `post-fs-data` scripts inside a 40-second blocking stage.
+- There is no unbounded path at all. Every `resetprop` call runs under `timeout -s KILL 3`, and if the device has no `timeout` that accepts those flags the script logs that and stops instead of running an unbounded command on the boot path.
 - No `sleep` and no unbounded loop: one pass of writes, one read-back, at most one re-apply of a value that did not stick.
-- A watchdog kills the script with `SIGKILL` after ten seconds, so even a hang it did not anticipate cannot hold boot past that. Magisk's own limit for `post-fs-data` is around forty seconds.
-- Every path ends in `exit 0`: resetprop missing, not root, log unwritable, everything. The script can fail to do its job; it cannot fail the boot.
-- Nothing is persisted, so recovery is always "delete the file and reboot".
+- The two `first_api_level` properties are written as a pair and put back if either one does not take, so a half-changed pair never reaches vold or keystore.
+- Every path ends in `exit 0`: resetprop missing, no usable `timeout`, not root, log unwritable, everything. The script can fail to do its job; it cannot fail the boot.
+- Nothing is persisted, so recovery is always "disable the file and reboot".
 
 Install:
 
@@ -121,11 +122,13 @@ adb push pixel9a-fingerprint-post-fs-data-7c48ea64.sh /sdcard/
 adb shell su -c 'mkdir -p /data/adb/post-fs-data.d && cp /sdcard/pixel9a-fingerprint-post-fs-data-7c48ea64.sh /data/adb/post-fs-data.d/ && chmod 755 /data/adb/post-fs-data.d/pixel9a-fingerprint-post-fs-data-7c48ea64.sh && ls -l /data/adb/post-fs-data.d/'
 ```
 
-Then reboot. Its log is `/data/adb/pixel9a-fingerprint-post-fs-data.log`, one line per boot, with `stage=post-fs-data` at the end so it cannot be mistaken for the `service.d` variant's log.
+Then reboot. Its log is `/data/adb/pixel9a-fingerprint-post-fs-data.log`, two lines per boot: a `START` line and then an `OK` or `FAILED` line, both carrying the kernel's boot id and the stage marker, so it cannot be mistaken for the `service.d` variant's log and a run that was cut short cannot be read as the previous boot's success.
 
 Install one variant or the other, never both: they write the same properties and the later one wins.
 
-If a boot loop starts after installing this file, delete it: boot Magisk's safe mode (hold Volume Down while booting) or boot to recovery, remove `/data/adb/post-fs-data.d/pixel9a-fingerprint-post-fs-data-7c48ea64.sh`, and reboot. The `service.d` variant is the safe fallback, because it cannot affect boot.
+To disable it, `chmod -x` the file, move it out of `/data/adb/post-fs-data.d/`, or delete it, then reboot. A rename is not enough: Magisk runs every executable regular file in that directory whatever it is called, so `mv x.sh x.sh.off` keeps running it.
+
+If a boot loop starts after installing this file: boot Magisk's safe mode (hold Volume Down while booting) or boot to recovery, `chmod -x` or delete `/data/adb/post-fs-data.d/pixel9a-fingerprint-post-fs-data-7c48ea64.sh`, and reboot. The `service.d` variant is the safe fallback, because it cannot affect boot.
 
 One extra risk the `service.d` variant does not carry: `ro.product.first_api_level` and `ro.board.first_api_level` are read by vold and keystore during early boot, and this variant changes them before those readers run. That is the reason the guards above exist, and the reason to try the `service.d` variant first if a boot problem would be expensive for you.
 
