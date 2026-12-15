@@ -24,10 +24,12 @@
 #   Copy to /data/adb/service.d/ , chmod 755 , reboot.
 #
 # DISABLE / UNDO
-#   Disable: rename the file (for example pixel9a-fingerprint-7c48ea64.sh.off)
-#   or delete it, then reboot. Reversible: delete the file and reboot - the
-#   props are runtime-only and the next boot comes up with the original GSI
-#   values again. This file is the only change this script makes to the device.
+#   Disable: chmod -x the file, move it out of /data/adb/service.d/, or delete
+#   it, then reboot. A rename is not enough: Magisk runs every executable
+#   regular file in this directory whatever it is called, so renaming it to
+#   .off keeps running it. Reversible: delete the file and reboot - the props
+#   are runtime-only and the next boot comes up with the original GSI values
+#   again. This file is the only change this script makes to the device.
 #
 # LOG
 #   One line per boot in /data/adb/pixel9a-fingerprint.log (root only).
