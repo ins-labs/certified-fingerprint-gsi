@@ -107,9 +107,12 @@ log_line() {
 # bounded is a call this script does not make. find_timeout() is what decides
 # that, and it runs inside main() so the watchdog is already armed.
 TIMEOUT_BIN=''
+# Each candidate is probed before it is accepted, so an executable `timeout`
+# that rejects the flags used below does not shadow a later candidate that
+# works. Only a candidate that passes the probe is ever returned.
 find_timeout() {
     for candidate in /system/bin/timeout /debug_ramdisk/timeout; do
-        if [ -x "$candidate" ]; then
+        if [ -x "$candidate" ] && "$candidate" -s KILL 1 true >/dev/null 2>&1; then
             TIMEOUT_BIN="$candidate"
             return 0
         fi
@@ -178,11 +181,10 @@ main() {
     read_boot_id
     log_line "START stage=post-fs-data boot=$BOOT_ID pid=$SELF_PID"
 
-    # A `timeout` that rejected the flags used below would make every resetprop
-    # call look like a failure, so probe it once and treat it as absent if the
-    # probe fails. With no usable `timeout` the script stops here: an unbounded
-    # resetprop on the boot path is exactly what this variant must not do.
-    if ! find_timeout || ! "$TIMEOUT_BIN" -s KILL 1 true >/dev/null 2>&1; then
+    # find_timeout only accepts a `timeout` that passed its own probe. With no
+    # usable one the script stops here: an unbounded resetprop on the boot path
+    # is exactly what this variant must not do.
+    if ! find_timeout; then
         TIMEOUT_BIN=''
         log_line "SKIPPED: no usable timeout binary, refusing to run resetprop unbounded on the boot path boot=$BOOT_ID"
         return 0
@@ -309,7 +311,7 @@ main() {
     fi
 
     if [ -n "$failed_props" ]; then
-        log_line "FAILED props that resetprop rejected:$failed_props"
+        log_line "FAILED props that resetprop rejected:$failed_props boot=$BOOT_ID"
     fi
 
     return 0
