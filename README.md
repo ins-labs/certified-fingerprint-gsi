@@ -6,7 +6,7 @@ A Magisk boot script that makes a phone running a Generic System Image report th
 
 Android decides what kind of device it is from a set of system properties. On a GSI those properties describe a generic build: the fingerprint says `aosp_arm64`, the build is signed with `test-keys`, and Google Play answers "Device is not certified". Apps that check the profile, and the Play Store's own catalogue, then behave as they would on an unknown device.
 
-This script runs at every boot from Magisk's `service.d`, and rewrites twelve properties with Magisk's `resetprop` so the phone reports the profile of a real Pixel 9a running the December 2025 Android 16 QPR2 release build.
+This script runs at every boot from Magisk's `service.d`, and rewrites seventeen properties with Magisk's `resetprop` so the phone reports the profile of a real Pixel 9a running the December 2025 Android 16 QPR2 release build.
 
 Nothing is written to the system partition. The properties live in memory only, and they are re-applied at each boot. Delete the script and reboot, and the phone is back to its own GSI identity.
 
@@ -17,6 +17,11 @@ Nothing is written to the system partition. The properties live in memory only, 
 | `ro.build.fingerprint` | `google/tegu/tegu:16/BP4A.251205.006/14401865:user/release-keys` |
 | `ro.build.description` | `tegu-user 16 BP4A.251205.006 14401865 release-keys` |
 | `ro.build.id` | `BP4A.251205.006` |
+| `ro.build.version.incremental` | `14401865` |
+| `ro.build.display.id` | `BP4A.251205.006` |
+| `ro.build.flavor` | `tegu-user` |
+| `ro.build.product` | `tegu` |
+| `ro.build.version.security_patch` | `2025-12-05` |
 | `ro.build.tags` | `release-keys` |
 | `ro.build.type` | `user` |
 | `ro.product.brand` | `google` |
@@ -63,11 +68,13 @@ adb shell getprop ro.product.model
 adb shell getprop ro.build.id
 # BP4A.251205.006
 
-adb shell su -c 'cat /data/local/tmp/fingerprint.log'
-# 2026-12-15 18:02:11 OK fingerprint=google/tegu/tegu:16/BP4A.251205.006/14401865:user/release-keys props=12ok/0fail verified=yes
+adb shell su -c 'cat /data/adb/pixel9a-fingerprint.log'
+# 2026-12-15 18:02:11 OK fingerprint=google/tegu/tegu:16/BP4A.251205.006/14401865:user/release-keys props=17ok/0fail verified=yes
 ```
 
-The script writes one line per boot to `/data/local/tmp/fingerprint.log`. `verified=yes` means the fingerprint and model read back correctly after being set; `verified=no` prints the value the phone actually has. A second line appears if `resetprop` refused any property.
+The script writes one line per boot to `/data/adb/pixel9a-fingerprint.log`, readable by root only. `verified=yes` means the fingerprint and model read back correctly after being set; `verified=no` prints the values the phone actually has. A second line appears if `resetprop` refused any property.
+
+`getprop` proves what the property store holds. It does not prove what apps see: see "When it runs" below.
 
 In Play Store, clear the app's storage (or use Play Store's own settings) and reopen it, then check Play Store > Settings > About > Play Protect certification. It can take a while, and a Play Services restart helps.
 
@@ -75,10 +82,22 @@ In Play Store, clear the app's storage (or use Play Store's own settings) and re
 
 ```sh
 adb shell su -c 'rm /data/adb/service.d/pixel9a-fingerprint-7c48ea64.sh'
-adb shell su -c 'rm -f /data/local/tmp/fingerprint.log'
+adb shell su -c 'rm -f /data/adb/pixel9a-fingerprint.log'
 ```
 
 Then reboot. The next boot comes up with the GSI's own properties, because none of the values were ever written to disk or to the system partition.
+
+## When it runs, and what that means
+
+`service.d` scripts run at Magisk's `late_start service`, which is after zygote has already started. Zygote reads the build properties into `android.os.Build` before that point, so:
+
+- Code that reads system properties directly (`getprop`, most native code, many shell and system checks) sees the new values.
+- Code that reads `android.os.Build.FINGERPRINT`, `Build.MODEL` and friends from the already-running Java runtime may still see the GSI's original values, because those fields were fixed when zygote started.
+- Google Play Services may therefore see a split identity: property reads new, `Build.*` old. Whether that is enough for Play to treat the device as a certified Pixel 9a has to be checked on the device, not from the log.
+
+An app that displays `Build.FINGERPRINT` is the honest check. If Play still reports the GSI identity, the usual next step is to run the same property changes earlier (Magisk `post-fs-data.d`, which runs before zygote and briefly blocks boot) or to use a Zygisk-based build-property hook instead.
+
+This script is also not compatible with another fingerprint module doing the same job (for example Play Integrity Fix): two modules writing the same properties means the result depends on which ran last. Use one or the other.
 
 ## Risks, in plain words
 
@@ -88,7 +107,8 @@ Then reboot. The next boot comes up with the GSI's own properties, because none 
 - **Play Integrity and banking checks still fail.** They do not trust properties. They ask a hardware-backed key inside the phone to attest to the boot state, and a rooted phone with an unlocked bootloader fails that attestation whatever the fingerprint says. Google Wallet, most banking apps, and some games will keep refusing to run or keep hiding features. Nothing in this script changes that.
 - **The phone stays rooted.** Rooting alone is enough for many apps to refuse to run, and that is not something a property change fixes.
 - **Nothing is written to the system partition.** The properties are runtime-only and disappear at the next boot without the script. The only files this creates are the script in `/data/adb/service.d/` and the log in `/data/local/tmp/`.
-- **It can go stale.** Build IDs and fingerprints are tied to a release. If the phone's real vendor and system partitions are much newer or older than the reported profile, some checks may notice the mismatch. Update the values when the profile you want to report changes.
+- **It can go stale.** Build IDs and fingerprints are tied to a release. The profile reported here is a December 2025 build, so it ages. If the phone's real vendor and system partitions are much newer or older than the reported profile, some checks may notice the mismatch. Update the values when the profile you want to report changes.
+- **Only part of the identity changes.** The system, vendor and boot image fingerprints (`ro.system.build.fingerprint`, `ro.vendor.build.fingerprint`, `ro.bootimage.build.fingerprint`) and the per-partition product properties still describe the GSI and the real hardware. They are deliberately left alone: rewriting vendor and odm properties on a GSI can break vendor services. A Pixel fingerprint sitting next to another vendor's fingerprint is detectable by anything that compares them.
 
 ## Licence
 
