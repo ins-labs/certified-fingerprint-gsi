@@ -132,17 +132,23 @@ bounded() {
 # is one orphaned `sleep` that expires on its own and does nothing.
 WATCHDOG_PID=''
 SELF_PID=$$
+SELF_CMDLINE=''
 start_watchdog() {
+    # This process's own command line, whatever the script file is called. It
+    # is compared whole, so the watchdog does not depend on the file name
+    # containing any particular word: Magisk runs executable files in the
+    # directory under any name.
+    SELF_CMDLINE="$(tr '\0' ' ' <"/proc/$SELF_PID/cmdline" 2>/dev/null)"
     (
         sleep "$WATCHDOG_SECONDS"
         # Only kill if the process with this pid is still this script. If the
         # script has already finished, the pid may belong to something else
         # by now, and that is the one case where killing would be wrong.
         if [ -r "/proc/$SELF_PID/cmdline" ]; then
-            cmd="$(tr '\0' ' ' <"/proc/$SELF_PID/cmdline" 2>/dev/null)"
-            case "$cmd" in
-                *pixel9a-fingerprint*) kill -9 "$SELF_PID" 2>/dev/null ;;
-            esac
+            now_cmdline="$(tr '\0' ' ' <"/proc/$SELF_PID/cmdline" 2>/dev/null)"
+            if [ "$now_cmdline" = "$SELF_CMDLINE" ]; then
+                kill -9 "$SELF_PID" 2>/dev/null
+            fi
         else
             kill -9 "$SELF_PID" 2>/dev/null
         fi
@@ -221,26 +227,17 @@ main() {
         return 0
     }
 
-    put ro.build.fingerprint "$TARGET_FINGERPRINT"
-    put ro.build.description "$TARGET_DESCRIPTION"
-    put ro.build.tags release-keys
-    put ro.build.type user
-    put ro.build.version.incremental 14401865
-    put ro.build.display.id "$TARGET_BUILD_ID"
-    put ro.build.flavor tegu-user
-    put ro.build.product tegu
-    put ro.build.version.security_patch 2025-12-05
-    put ro.product.brand google
-    put ro.product.name tegu
-    put ro.product.device tegu
-    put ro.product.model "$TARGET_MODEL"
-    put ro.product.manufacturer Google
-
     # ro.product.first_api_level and ro.board.first_api_level are read by vold
     # and keystore during early boot, which is why they are the riskiest two
     # properties this variant sets. Write them as a pair and put both back if
     # either one does not take, so a half-changed pair cannot reach those
     # readers. Reading them back is the only way to know.
+    #
+    # They are also the first two writes of the run, before the other fifteen
+    # properties and before anything that could be slow. The watchdog fires ten
+    # seconds after the script starts, so putting the pair first means the only
+    # moment a SIGKILL could land between the two writes is the instant between
+    # two adjacent resetprop calls, rather than anywhere later in the run.
     #
     # restore_prop puts one property back the way it was, including the case
     # where it was not set at all before this run: then it is deleted again
@@ -278,6 +275,21 @@ main() {
             log_line "ABORTED first_api_level pair: rollback DID NOT take, expected ${orig_product_api:-unset}/${orig_board_api:-unset} got ${now_product_api:-unset}/${now_board_api:-unset} boot=$BOOT_ID"
         fi
     fi
+
+    put ro.build.fingerprint "$TARGET_FINGERPRINT"
+    put ro.build.description "$TARGET_DESCRIPTION"
+    put ro.build.tags release-keys
+    put ro.build.type user
+    put ro.build.version.incremental 14401865
+    put ro.build.display.id "$TARGET_BUILD_ID"
+    put ro.build.flavor tegu-user
+    put ro.build.product tegu
+    put ro.build.version.security_patch 2025-12-05
+    put ro.product.brand google
+    put ro.product.name tegu
+    put ro.product.device tegu
+    put ro.product.model "$TARGET_MODEL"
+    put ro.product.manufacturer Google
 
     # ro.build.id is the running GSI's own build ID; only rewrite it when it
     # differs from the reported device profile's build ID.
